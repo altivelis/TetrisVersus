@@ -1,3 +1,5 @@
+export type GameKind = 'tetris' | 'puyo';
+
 export type PieceType = 'I' | 'O' | 'T' | 'S' | 'Z' | 'J' | 'L';
 
 /**
@@ -54,6 +56,8 @@ export interface RuleConfig {
   garbageDelayFrames: number;
   /** Probability of changing garbage hole column between attack chunks (0..1, default: 0.7) */
   garbageMessiness: number;
+  /** Allow Hard Drop (Quick Drop) in Puyo Puyo mode (default: false, PPT2 standard) */
+  puyoHardDrop?: boolean;
 }
 
 export interface FrameInput {
@@ -96,6 +100,8 @@ export interface GarbageChunk {
   delayFrames: number;
   /** Optional predetermined hole column (-1 = assign on rise) */
   holeCol: number;
+  /** False while opponent's chain/combo is still in progress (preview only; cannot rise yet!) */
+  confirmed?: boolean;
 }
 
 export type PlayerPhase = 'countdown' | 'active' | 'are' | 'line_clear' | 'topout';
@@ -108,6 +114,8 @@ export type GameEventType =
   | 'lock'
   | 'hold'
   | 'line_clear'
+  | 'puyo_chain'
+  | 'puyo_all_clear'
   | 'garbage_received'
   | 'garbage_sent'
   | 'garbage_cancelled'
@@ -118,8 +126,15 @@ export interface GameEvent {
   type: GameEventType;
   playerIndex: number;
   frame: number;
+  gameKind?: GameKind;
   clear?: ClearResult;
   lines?: number;
+  chainStep?: number;
+  puyoPopped?: number;
+  /** Normalized board launch origin (0..1, 0..1) for flying garbage projectile FX */
+  originNormX?: number;
+  originNormY?: number;
+  accentColor?: string;
 }
 
 export interface PlayerStats {

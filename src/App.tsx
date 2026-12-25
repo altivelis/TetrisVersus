@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DEFAULT_RULE_CONFIG, PPT2_HANDLING_PRESET } from './core/constants';
 import type { GameMode } from './core/matchEngine';
+import type { GameKind } from './core/types';
 import { InputManager } from './input/inputManager';
 import { DEFAULT_P1_KEYS } from './input/keyBindings';
 import { normalizeRoomCode } from './net/protocol';
@@ -17,11 +18,11 @@ function loadInitialSettings(): AppSettings {
     rules: { ...DEFAULT_RULE_CONFIG },
     p1Keys: { ...DEFAULT_P1_KEYS },
     visualAudio: {
-      volume: 0.45,
+      volume: 0.55,
       muted: false,
       ghostOpacity: 0.75,
       gridOpacity: 0.85,
-      shakeScale: 0.8,
+      shakeScale: 0.85,
     },
   };
   try {
@@ -45,12 +46,27 @@ function getInitialRoomFromUrl(): string {
   return normalizeRoomCode(params.get('room') ?? '');
 }
 
+function loadSavedKind(key: string, fallback: GameKind): GameKind {
+  try {
+    const v = localStorage.getItem(key);
+    return v === 'puyo' || v === 'tetris' ? v : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
 export function App() {
   const initialRoom = getInitialRoomFromUrl();
   const [screen, setScreen] = useState<'title' | 'match' | 'online'>(
     initialRoom.length >= 3 ? 'online' : 'title',
   );
   const [mode, setMode] = useState<GameMode>(initialRoom.length >= 3 ? 'online' : 'vs_cpu');
+  const [p1Kind, setP1Kind] = useState<GameKind>(() =>
+    loadSavedKind('tetris-versus-p1-kind', 'tetris'),
+  );
+  const [p2Kind, setP2Kind] = useState<GameKind>(() =>
+    loadSavedKind('tetris-versus-p2-kind', 'tetris'),
+  );
   const [inviteRoomCode, setInviteRoomCode] = useState<string>(initialRoom);
   const [cpuLevel, setCpuLevel] = useState<number>(() => {
     const saved = Number(localStorage.getItem('tetris-versus-cpu-level'));
@@ -63,7 +79,6 @@ export function App() {
 
   const inputManagerRef = useRef<InputManager | null>(null);
 
-  // Initialize shared InputManager once
   useEffect(() => {
     const mgr = new InputManager(settings.p1Keys);
     mgr.attach();
@@ -85,23 +100,24 @@ export function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // Sync key bindings & persist settings
   useEffect(() => {
     inputManagerRef.current?.updateBindings(settings.p1Keys);
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(settings));
     } catch {
-      // ignore quota errors
+      // ignore
     }
   }, [settings]);
 
   useEffect(() => {
     try {
       localStorage.setItem('tetris-versus-cpu-level', String(cpuLevel));
+      localStorage.setItem('tetris-versus-p1-kind', p1Kind);
+      localStorage.setItem('tetris-versus-p2-kind', p2Kind);
     } catch {
       // ignore
     }
-  }, [cpuLevel]);
+  }, [cpuLevel, p1Kind, p2Kind]);
 
   const handleSuspendInput = useCallback((suspended: boolean) => {
     if (inputManagerRef.current) {
@@ -112,7 +128,6 @@ export function App() {
 
   const handleReturnToTitle = useCallback(() => {
     setInviteRoomCode('');
-    // Clear ?room=... query param cleanly so reload doesn't auto-rejoin
     if (typeof window !== 'undefined' && window.location.search.includes('room=')) {
       window.history.replaceState({}, '', window.location.pathname);
     }
@@ -124,12 +139,16 @@ export function App() {
       {screen === 'title' ? (
         <TitleScreen
           mode={mode}
+          p1Kind={p1Kind}
+          p2Kind={p2Kind}
           cpuLevel={cpuLevel}
           cpuSpeedOverride={cpuSpeedOverride}
           gamepadCount={gamepadCount}
           p1Keys={settings.p1Keys}
           targetWins={settings.rules.targetWins}
           onSelectMode={setMode}
+          onSelectP1Kind={setP1Kind}
+          onSelectP2Kind={setP2Kind}
           onChangeCpuLevel={setCpuLevel}
           onChangeCpuSpeedOverride={setCpuSpeedOverride}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -138,6 +157,7 @@ export function App() {
       ) : screen === 'online' ? (
         <OnlineMatchView
           initialRoomCode={inviteRoomCode}
+          initialGameKind={p1Kind}
           settings={settings}
           settingsOpen={settingsOpen}
           onOpenSettings={() => setSettingsOpen(true)}
@@ -147,6 +167,7 @@ export function App() {
       ) : (
         <MatchView
           mode={mode}
+          slotKinds={[p1Kind, p2Kind]}
           cpuLevel={cpuLevel}
           cpuSpeedOverride={cpuSpeedOverride}
           settings={settings}

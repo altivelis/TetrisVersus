@@ -99,7 +99,6 @@ export function calculateAttack(
 
   let rawTotal: number;
   if (isPerfectClear) {
-    // PPT2: Perfect Clear sends flat 10 lines (plus margin multiplier if active)
     rawTotal = 10;
     callout = 'PERFECT CLEAR!';
   } else {
@@ -120,8 +119,8 @@ export function calculateAttack(
 }
 
 /**
- * Manages incoming pending garbage chunks, delay countdown, offsetting (cancellation),
- * per-lock rise cap, and PPT2-style hole column distribution.
+ * Manages incoming pending garbage chunks, two-stage confirmation (unconfirmed during opponent
+ * Puyo chains -> confirmed on chain end), delay countdown, offsetting, 8-line cap, and hole distribution.
  */
 export class GarbageQueue {
   chunks: GarbageChunk[] = [];
@@ -134,25 +133,37 @@ export class GarbageQueue {
     this.lastHoleCol = -1;
   }
 
-  enqueue(lines: number, delayFrames: number): void {
+  enqueue(lines: number, delayFrames: number, confirmed = true): void {
     if (lines <= 0) return;
     this.chunks.push({
       id: this.nextId++,
       lines,
       delayFrames,
       holeCol: -1,
+      confirmed,
     });
+  }
+
+  /** Confirm all unconfirmed preview chunks once the opponent's chain finishes */
+  confirmAll(postConfirmDelay = 12): void {
+    for (let i = 0; i < this.chunks.length; i++) {
+      if (this.chunks[i].confirmed === false) {
+        this.chunks[i].confirmed = true;
+        this.chunks[i].delayFrames = Math.min(this.chunks[i].delayFrames, postConfirmDelay);
+      }
+    }
   }
 
   tick(): void {
     for (let i = 0; i < this.chunks.length; i++) {
-      if (this.chunks[i].delayFrames > 0) {
+      // Only confirmed chunks count down toward ready!
+      if (this.chunks[i].confirmed !== false && this.chunks[i].delayFrames > 0) {
         this.chunks[i].delayFrames--;
       }
     }
   }
 
-  /** Total pending garbage lines (both delayed and ready) */
+  /** Total pending garbage lines (unconfirmed + delayed + ready) */
   getTotalPending(): number {
     let sum = 0;
     for (let i = 0; i < this.chunks.length; i++) {
@@ -161,11 +172,11 @@ export class GarbageQueue {
     return sum;
   }
 
-  /** Total garbage lines whose delay has expired (will rise on next non-clearing lock) */
+  /** Total confirmed garbage lines whose delay has expired (will rise on next non-clearing lock) */
   getReadyLines(): number {
     let sum = 0;
     for (let i = 0; i < this.chunks.length; i++) {
-      if (this.chunks[i].delayFrames <= 0) {
+      if (this.chunks[i].confirmed !== false && this.chunks[i].delayFrames <= 0) {
         sum += this.chunks[i].lines;
       }
     }
@@ -173,8 +184,7 @@ export class GarbageQueue {
   }
 
   /**
-   * Cancel incoming garbage using player's attack.
-   * Returns { cancelled, remainingAttack }.
+   * Cancel incoming garbage (both confirmed & unconfirmed preview!) using player's attack.
    */
   cancel(attackLines: number): { cancelled: number; remainingAttack: number } {
     if (attackLines <= 0 || this.chunks.length === 0) {
@@ -200,8 +210,7 @@ export class GarbageQueue {
   }
 
   /**
-   * Pop ready garbage chunks up to `cap` lines for rising onto the board.
-   * Returns ordered list of `{ lines, holeCol }` segments to push onto the board.
+   * Pop ONLY confirmed & ready garbage chunks up to `cap` lines for rising onto the board.
    */
   popReady(
     cap: number,
@@ -211,7 +220,12 @@ export class GarbageQueue {
     const result: Array<{ lines: number; holeCol: number }> = [];
     let budget = cap;
 
-    while (budget > 0 && this.chunks.length > 0 && this.chunks[0].delayFrames <= 0) {
+    while (
+      budget > 0 &&
+      this.chunks.length > 0 &&
+      this.chunks[0].confirmed !== false &&
+      this.chunks[0].delayFrames <= 0
+    ) {
       const head = this.chunks[0];
       if (head.holeCol < 0) {
         head.holeCol = this.pickHoleColumn(messiness, rng);
@@ -234,7 +248,6 @@ export class GarbageQueue {
       return this.lastHoleCol;
     }
     if (rng.next() < messiness) {
-      // Pick a different column from the previous chunk
       const offset = 1 + rng.nextInt(9);
       this.lastHoleCol = (this.lastHoleCol + offset) % 10;
     }

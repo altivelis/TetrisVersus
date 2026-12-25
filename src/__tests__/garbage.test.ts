@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { SeededRNG } from '../core/bag';
-import { DEFAULT_RULE_CONFIG, getComboAttack } from '../core/constants';
+import { DEFAULT_RULE_CONFIG, getComboAttack, PPT2_HANDLING_PRESET } from '../core/constants';
 import { calculateAttack, GarbageQueue } from '../core/garbage';
+import { PlayerEngine } from '../core/playerEngine';
+import { createEmptyInput } from '../core/types';
 
 describe('PPT2 Attack Table, REN, and Garbage Queue', () => {
   it('matches PPT2 Tetris vs Tetris attack values', () => {
@@ -68,5 +70,52 @@ describe('PPT2 Attack Table, REN, and Garbage Queue', () => {
     const totalRisen = risen.reduce((acc, s) => acc + s.lines, 0);
     expect(totalRisen).toBe(8);
     expect(q.getTotalPending()).toBe(4); // 4 carried over to next non-clear lock
+  });
+
+  it('rises remaining confirmed garbage after a partial offset line clear in Tetris (PPT2: no garbage blocking)', () => {
+    const p = new PlayerEngine(0, 77, PPT2_HANDLING_PRESET, DEFAULT_RULE_CONFIG);
+    p.reset(77, 0);
+
+    // Enqueue 5 confirmed garbage lines with 0 delay (ready!)
+    p.garbageQueue.enqueue(5, 0, true);
+
+    // Setup a 2-line clear (Double = 1 attack -> cancels 1, leaves 4 ready garbage lines!)
+    for (let y = 0; y < 2; y++) {
+      for (let x = 0; x < 10; x++) {
+        if (x < 4 || x > 5) p.board.set(x, y, 8);
+      }
+    }
+    p.board.set(0, 2, 8); // Prevent Perfect Clear
+
+    // Drop O-piece into cols 4..5, rows 0..1 -> Double (1 attack)
+    p.activePiece = {
+      type: 'O',
+      x: 3, // O cells at x=4,5
+      y: 0,
+      rotation: 0,
+      lowestY: 0,
+      lockTimer: 0,
+      lockResets: 0,
+      lastActionWasRotation: false,
+      lastKickIndex: 0,
+    };
+
+    p.tick({ ...createEmptyInput(), hardDrop: true });
+    expect(p.stats.garbageCancelled).toBe(1);
+    expect(p.garbageQueue.getReadyLines()).toBe(4);
+    expect(p.phase).toBe('line_clear');
+
+    // Finish the 40F Double line clear delay -> remaining 4 garbage lines MUST rise immediately!
+    let roseAfterClear = false;
+    for (let f = 0; f < 45; f++) {
+      const evs = p.tick(createEmptyInput());
+      if (evs.some((e) => e.type === 'garbage_received' && e.lines === 4)) {
+        roseAfterClear = true;
+        break;
+      }
+    }
+    expect(roseAfterClear).toBe(true);
+    expect(p.stats.garbageReceived).toBe(4);
+    expect(p.garbageQueue.getReadyLines()).toBe(0);
   });
 });

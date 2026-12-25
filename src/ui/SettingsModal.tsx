@@ -320,6 +320,23 @@ export function SettingsModal({
 
               <div className="setting-row">
                 <div className="setting-info">
+                  <div className="setting-name">ぷよぷよ ハードドロップ（クイックドロップ）</div>
+                  <div className="setting-sub">
+                    ONにするとぷよぷよでもハードドロップキーで即落下（PPT2標準はOFF）
+                  </div>
+                </div>
+                <div className="setting-ctrl">
+                  <button
+                    className={`preset-btn ${rules.puyoHardDrop ? 'active' : ''}`}
+                    onClick={() => setRules({ puyoHardDrop: !rules.puyoHardDrop })}
+                  >
+                    {rules.puyoHardDrop ? 'ON (即落下あり)' : 'OFF (PPT2標準)'}
+                  </button>
+                </div>
+              </div>
+
+              <div className="setting-row">
+                <div className="setting-info">
                   <div className="setting-name">マージンタイム開始</div>
                   <div className="setting-sub">時間経過で火力倍率が段階上昇（PPT2標準: 96秒）</div>
                 </div>

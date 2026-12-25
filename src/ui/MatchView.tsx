@@ -2,17 +2,19 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { AiController } from '../ai/aiController';
 import { getDifficultyProfile } from '../ai/difficulty';
 import { SoundEngine } from '../audio/soundEngine';
-import { FRAME_MS } from '../core/constants';
+import { FPS, FRAME_MS } from '../core/constants';
 import { MatchEngine, type GameMode, type MatchSnapshot } from '../core/matchEngine';
-import { createEmptyInput, type PlayerStats } from '../core/types';
-import { InputManager } from '../input/inputManager';
+import { createEmptyInput, type GameKind } from '../core/types';
+import type { InputManager } from '../input/inputManager';
+import { PuyoAiController } from '../puyo/ai/puyoAiController';
 import { CanvasRenderer } from '../render/canvasRenderer';
 import { EffectsManager } from '../render/effects';
-import { ResultOverlay } from './ResultOverlay';
+import { extractSlotStats, ResultOverlay, type SlotStatsSummary } from './ResultOverlay';
 import type { AppSettings } from './SettingsModal';
 
 interface MatchViewProps {
   mode: GameMode;
+  slotKinds: [GameKind, GameKind];
   cpuLevel: number;
   cpuSpeedOverride: number | null;
   settings: AppSettings;
@@ -25,6 +27,7 @@ interface MatchViewProps {
 
 export function MatchView({
   mode,
+  slotKinds,
   cpuLevel,
   cpuSpeedOverride,
   settings,
@@ -36,7 +39,8 @@ export function MatchView({
 }: MatchViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const matchRef = useRef<MatchEngine | null>(null);
-  const aiRef = useRef<AiController | null>(null);
+  const tetrisAiRef = useRef<AiController | null>(null);
+  const puyoAiRef = useRef<PuyoAiController | null>(null);
   const fxRef = useRef<EffectsManager>(new EffectsManager());
   const soundRef = useRef<SoundEngine>(new SoundEngine());
   const rendererRef = useRef<CanvasRenderer | null>(null);
@@ -45,11 +49,10 @@ export function MatchView({
   const [paused, setPaused] = useState(false);
   const [resultState, setResultState] = useState<{
     snapshot: MatchSnapshot;
-    p1Stats: PlayerStats;
-    p2Stats: PlayerStats;
+    p1Stats: SlotStatsSummary;
+    p2Stats: SlotStatsSummary;
   } | null>(null);
 
-  // Refs synced with latest React props so the 60Hz RAF loop never restarts unnecessarily
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
   const pausedRef = useRef(paused || settingsOpen);
@@ -58,6 +61,8 @@ export function MatchView({
   cpuLevelRef.current = cpuLevel;
   const cpuSpeedRef = useRef(cpuSpeedOverride);
   cpuSpeedRef.current = cpuSpeedOverride;
+  const p1Kind = slotKinds[0];
+  const p2Kind = slotKinds[1];
 
   const cpuProfile = getDifficultyProfile(cpuLevel, cpuSpeedOverride);
   const p1Label = 'PLAYER 1';
@@ -69,20 +74,24 @@ export function MatchView({
     if (!m) return;
     soundRef.current.unlock();
     fxRef.current.reset();
-    aiRef.current?.setDifficulty(cpuLevelRef.current, cpuSpeedRef.current);
-    aiRef.current?.reset();
+    tetrisAiRef.current?.setDifficulty(cpuLevelRef.current, cpuSpeedRef.current);
+    tetrisAiRef.current?.reset();
+    puyoAiRef.current?.setDifficulty(cpuLevelRef.current, cpuSpeedRef.current);
+    puyoAiRef.current?.reset();
     m.startMatch(
       mode,
       settingsRef.current.handling,
       settingsRef.current.handling,
       settingsRef.current.rules,
+      undefined,
+      [p1Kind, p2Kind],
     );
     reportedMatchOverRef.current = false;
     setResultState(null);
     setPaused(false);
-  }, [mode]);
+  }, [mode, p1Kind, p2Kind]);
 
-  // Apply live audio/visual/handling/rule changes immediately
+  // Apply live audio/visual/handling/rule updates
   useEffect(() => {
     soundRef.current.volume = settings.visualAudio.volume;
     soundRef.current.muted = settings.visualAudio.muted;
@@ -90,18 +99,16 @@ export function MatchView({
     if (matchRef.current) {
       matchRef.current.updateHandling(0, settings.handling);
       matchRef.current.updateHandling(1, settings.handling);
-      matchRef.current.ruleConfig = { ...settings.rules };
-      matchRef.current.players[0].ruleConfig = { ...settings.rules };
-      matchRef.current.players[1].ruleConfig = { ...settings.rules };
+      matchRef.current.updateRules(settings.rules);
     }
   }, [settings]);
 
-  // Apply CPU difficulty changes live
   useEffect(() => {
-    aiRef.current?.setDifficulty(cpuLevel, cpuSpeedOverride);
+    tetrisAiRef.current?.setDifficulty(cpuLevel, cpuSpeedOverride);
+    puyoAiRef.current?.setDifficulty(cpuLevel, cpuSpeedOverride);
   }, [cpuLevel, cpuSpeedOverride]);
 
-  // Initialize MatchEngine, AiController, CanvasRenderer, and deterministic 60Hz loop
+  // Initialize MatchEngine, CPU Worker, CanvasRenderer, and deterministic 60Hz loop
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
@@ -111,11 +118,20 @@ export function MatchView({
       settingsRef.current.handling,
       settingsRef.current.handling,
       settingsRef.current.rules,
+      [p1Kind, p2Kind],
     );
     matchRef.current = match;
 
-    const ai = mode === 'vs_cpu' ? new AiController(cpuLevelRef.current, cpuSpeedRef.current, true) : null;
-    aiRef.current = ai;
+    const tetrisAi =
+      mode === 'vs_cpu' && p2Kind === 'tetris'
+        ? new AiController(cpuLevelRef.current, cpuSpeedRef.current, true)
+        : null;
+    const puyoAi =
+      mode === 'vs_cpu' && p2Kind === 'puyo'
+        ? new PuyoAiController(cpuLevelRef.current, cpuSpeedRef.current, true)
+        : null;
+    tetrisAiRef.current = tetrisAi;
+    puyoAiRef.current = puyoAi;
 
     const renderer = new CanvasRenderer(canvas);
     rendererRef.current = renderer;
@@ -127,7 +143,6 @@ export function MatchView({
     };
     window.addEventListener('resize', handleResize);
 
-    // Start match immediately
     fxRef.current.reset();
     reportedMatchOverRef.current = false;
     soundRef.current.unlock();
@@ -136,6 +151,8 @@ export function MatchView({
       settingsRef.current.handling,
       settingsRef.current.handling,
       settingsRef.current.rules,
+      undefined,
+      [p1Kind, p2Kind],
     );
 
     const unlockAudio = () => soundRef.current.unlock();
@@ -146,11 +163,12 @@ export function MatchView({
     let lastTime = performance.now();
     let accumulator = 0;
     let prevRoundNumber = match.roundNumber;
+    let prevCountdownSec = -1;
 
     const frame = (now: number) => {
       rafId = requestAnimationFrame(frame);
 
-      const dt = Math.min(100, now - lastTime); // clamp dt to prevent huge catch-up after tab switch
+      const dt = Math.min(100, now - lastTime);
       lastTime = now;
 
       if (match.status !== 'match_over') {
@@ -165,25 +183,44 @@ export function MatchView({
           accumulator -= FRAME_MS;
           safetySteps++;
 
-          // Reset AI state cleanly whenever a new round starts
           if (match.roundNumber !== prevRoundNumber) {
             prevRoundNumber = match.roundNumber;
-            ai?.reset();
+            prevCountdownSec = -1;
+            tetrisAi?.reset();
+            puyoAi?.reset();
+          }
+
+          // Countdown tick & GO SFX
+          const s0 = match.slots[0];
+          if (s0.phase === 'countdown' && s0.countdownTimer > 0) {
+            const sec = Math.ceil(s0.countdownTimer / FPS);
+            if (sec !== prevCountdownSec) {
+              prevCountdownSec = sec;
+              soundRef.current.play('countdown_tick', 0.65);
+            }
+          } else if (prevCountdownSec > 0 && s0.phase !== 'countdown') {
+            prevCountdownSec = 0;
+            soundRef.current.play('countdown_go', 0.78);
           }
 
           const inputMgr = inputManagerRef.current;
           const p1In = inputMgr ? inputMgr.pollFrameInput(0) : createEmptyInput();
           let p2In = createEmptyInput();
 
-          if (mode === 'vs_cpu' && ai) {
-            p2In = ai.getInput(match.players[1], match.players[0]);
+          if (mode === 'vs_cpu') {
+            const s1 = match.slots[1];
+            if (s1.gameKind === 'tetris' && tetrisAi) {
+              p2In = tetrisAi.getInput(s1, match.slots[0]);
+            } else if (s1.gameKind === 'puyo' && puyoAi) {
+              p2In = puyoAi.getInput(s1, match.slots[0]);
+            }
           } else if (mode === 'vs_local' && inputMgr) {
             p2In = inputMgr.pollFrameInput(1);
           }
 
           const events = match.tick(p1In, p2In);
           if (events.length > 0) {
-            fxRef.current.ingestEvents(events);
+            fxRef.current.ingestEvents(events, mode !== 'practice');
             soundRef.current.playEvents(events, 0);
           }
           fxRef.current.tick();
@@ -191,16 +228,20 @@ export function MatchView({
           const snap = match.getSnapshot();
           if (snap.status === 'match_over' && !reportedMatchOverRef.current) {
             reportedMatchOverRef.current = true;
+            if (snap.matchWinner === 0) {
+              soundRef.current.play('victory', 0.85);
+            }
             setResultState({
               snapshot: snap,
-              p1Stats: { ...match.players[0].stats },
-              p2Stats: { ...match.players[1].stats },
+              p1Stats: extractSlotStats(match.slots[0]),
+              p2Stats: extractSlotStats(match.slots[1]),
             });
             break;
           }
         }
       } else {
         accumulator = 0;
+        fxRef.current.tick();
       }
 
       const curProf = getDifficultyProfile(cpuLevelRef.current, cpuSpeedRef.current);
@@ -222,13 +263,14 @@ export function MatchView({
       window.removeEventListener('resize', handleResize);
       window.removeEventListener('keydown', unlockAudio);
       window.removeEventListener('pointerdown', unlockAudio);
-      ai?.dispose();
-      aiRef.current = null;
+      tetrisAi?.dispose();
+      puyoAi?.dispose();
+      tetrisAiRef.current = null;
+      puyoAiRef.current = null;
       matchRef.current = null;
     };
-  }, [mode, inputManagerRef]);
+  }, [mode, p1Kind, p2Kind, inputManagerRef]);
 
-  // Global hotkeys inside MatchView: Esc/P to Pause, R to Quick Restart
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (settingsOpen) return;
@@ -246,6 +288,8 @@ export function MatchView({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [settingsOpen, resultState, startFreshMatch]);
 
+  const kindTag = (k: GameKind) => (k === 'puyo' ? 'PUYO' : 'TETRIS');
+
   return (
     <div className="match-root">
       <div className="match-topbar">
@@ -255,10 +299,10 @@ export function MatchView({
           </button>
           <span style={{ fontSize: 13, fontWeight: 800, color: '#e2e8f0', marginLeft: 4 }}>
             {mode === 'vs_cpu'
-              ? `VS CPU Lv.${cpuLevel} (${cpuProfile.tierName})`
+              ? `${kindTag(p1Kind)} vs ${kindTag(p2Kind)} CPU Lv.${cpuLevel}`
               : mode === 'practice'
-                ? 'PRACTICE MODE'
-                : 'LOCAL 2P VERSUS'}
+                ? `${kindTag(p1Kind)} PRACTICE`
+                : `${kindTag(p1Kind)} vs ${kindTag(p2Kind)} LOCAL 2P`}
           </span>
           <span
             style={{

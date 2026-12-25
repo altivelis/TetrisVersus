@@ -246,6 +246,7 @@ export const DEFAULT_RULE_CONFIG: RuleConfig = {
   garbageCapPerLock: 8,
   garbageDelayFrames: 30,
   garbageMessiness: 0.7,
+  puyoHardDrop: false,
 };
 
 /** Match gravity schedule (cells per 60Hz frame) based on elapsed frames */

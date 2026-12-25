@@ -1,4 +1,5 @@
 import { NEXT_PREVIEW_COUNT } from '../core/constants';
+import type { SlotEngine } from '../core/matchEngine';
 import type { PlayerEngine } from '../core/playerEngine';
 import { createEmptyInput, type FrameInput } from '../core/types';
 import { findBestMove, type SearchPlan, type SearchRequest } from './beamSearch';
@@ -87,7 +88,7 @@ export class AiController {
   /**
    * Produce the CPU's FrameInput for this exact 60Hz tick.
    */
-  getInput(cpuPlayer: PlayerEngine, opponentPlayer: PlayerEngine): FrameInput {
+  getInput(cpuPlayer: PlayerEngine, opponentPlayer: SlotEngine): FrameInput {
     const input = createEmptyInput();
 
     if (cpuPlayer.phase !== 'active' || !cpuPlayer.activePiece) {
@@ -234,8 +235,11 @@ export class AiController {
     return input;
   }
 
-  private requestPlan(cpuPlayer: PlayerEngine, opponentPlayer: PlayerEngine): void {
+  private requestPlan(cpuPlayer: PlayerEngine, opponentPlayer: SlotEngine): void {
     if (!cpuPlayer.activePiece) return;
+    const rawOppH = opponentPlayer.board.getMaxHeight();
+    const scaledOppH =
+      opponentPlayer.gameKind === 'puyo' ? Math.round((rawOppH / 12) * 20) : rawOppH;
     const req: SearchRequest = {
       requestId: ++this.requestCounter,
       spawnCounter: cpuPlayer.spawnCounter,
@@ -249,7 +253,7 @@ export class AiController {
       elapsedFrames: cpuPlayer.elapsedFrames,
       pendingGarbage: cpuPlayer.garbageQueue.getTotalPending(),
       readyGarbage: cpuPlayer.garbageQueue.getReadyLines(),
-      opponentMaxHeight: opponentPlayer.board.getMaxHeight(),
+      opponentMaxHeight: scaledOppH,
       piecesPlaced: cpuPlayer.stats.piecesPlaced,
       profile: this.profile,
       rules: cpuPlayer.ruleConfig,

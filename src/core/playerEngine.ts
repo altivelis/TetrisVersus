@@ -35,6 +35,7 @@ export interface LineClearAnimState {
  * PPT2 handling (DAS/ARR/ARE/LineClear/3F leniency/PC 1F), and versus garbage handling.
  */
 export class PlayerEngine {
+  readonly gameKind = 'tetris' as const;
   readonly playerIndex: number;
   readonly board = new Board();
   readonly garbageQueue = new GarbageQueue();
@@ -69,6 +70,10 @@ export class PlayerEngine {
 
   /** Outgoing attack produced on this tick (consumed by MatchEngine) */
   outgoingAttackThisTick = 0;
+  /** True when a non-clearing lock ends a Tetris REN/stored attack chain (for PPT2 Tetris->Puyo!) */
+  attackConfirmThisTick = false;
+  /** Tracks whether unconfirmed attacks have been sent during the current REN streak */
+  private hasUnconfirmedSentAttacks = false;
 
   /** Piece sequence counter (increments each time a new active piece spawns) */
   spawnCounter = 0;
@@ -123,6 +128,8 @@ export class PlayerEngine {
     this.lastClear = null;
     this.lastClearFrame = -999;
     this.outgoingAttackThisTick = 0;
+    this.attackConfirmThisTick = false;
+    this.hasUnconfirmedSentAttacks = false;
     this.spawnCounter = 0;
     this.nextQueueOverride = null;
 
@@ -184,9 +191,13 @@ export class PlayerEngine {
     return null;
   }
 
-  receiveGarbage(lines: number): void {
+  receiveGarbage(lines: number, confirmed = true): void {
     if (lines <= 0 || this.phase === 'topout') return;
-    this.garbageQueue.enqueue(lines, this.ruleConfig.garbageDelayFrames);
+    this.garbageQueue.enqueue(lines, this.ruleConfig.garbageDelayFrames, confirmed);
+  }
+
+  confirmIncomingGarbage(): void {
+    this.garbageQueue.confirmAll(12);
   }
 
   /**
@@ -196,6 +207,7 @@ export class PlayerEngine {
   tick(input: FrameInput): GameEvent[] {
     const events: GameEvent[] = [];
     this.outgoingAttackThisTick = 0;
+    this.attackConfirmThisTick = false;
 
     if (this.phase === 'topout') {
       return events;
@@ -234,6 +246,12 @@ export class PlayerEngine {
           // Actually collapse the cleared rows now
           this.board.clearFullRows();
           this.lineClearAnim = null;
+
+          // PPT2 rule (no garbage blocking): if confirmed ready garbage was NOT fully offset,
+          // the remaining ready garbage rises immediately after the cleared rows collapse!
+          if (this.riseReadyGarbage(events)) {
+            return events;
+          }
 
           if (this.handlingConfig.are > 0) {
             this.phase = 'are';
@@ -575,6 +593,9 @@ export class PlayerEngine {
       this.stats.garbageCancelled += cancelled;
       this.stats.attackSent += remainingAttack;
       this.outgoingAttackThisTick = remainingAttack;
+      if (remainingAttack > 0) {
+        this.hasUnconfirmedSentAttacks = true;
+      }
 
       const clearResult: ClearResult = {
         pieceType: piece.type,
@@ -596,12 +617,27 @@ export class PlayerEngine {
       this.lastClear = clearResult;
       this.lastClearFrame = this.elapsedFrames;
 
+      const avgRow = fullRows.reduce((a, b) => a + b, 0) / fullRows.length;
+      const originNormX = 0.5;
+      const originNormY = Math.max(0.08, Math.min(0.95, 1 - (avgRow + 0.5) / 20));
+      const accentColor = isPerfectClear
+        ? '#facc15'
+        : spin === 'tspin' || spin === 'tspin-mini'
+          ? '#c084fc'
+          : linesCleared >= 4
+            ? '#38bdf8'
+            : '#fb923c';
+
       events.push({
         type: 'line_clear',
         playerIndex: this.playerIndex,
         frame: this.elapsedFrames,
+        gameKind: 'tetris',
         clear: clearResult,
         lines: linesCleared,
+        originNormX,
+        originNormY,
+        accentColor,
       });
 
       if (isPerfectClear) {
@@ -609,7 +645,11 @@ export class PlayerEngine {
           type: 'perfect_clear',
           playerIndex: this.playerIndex,
           frame: this.elapsedFrames,
+          gameKind: 'tetris',
           clear: clearResult,
+          originNormX,
+          originNormY,
+          accentColor: '#facc15',
         });
       }
       if (cancelled > 0) {
@@ -617,7 +657,11 @@ export class PlayerEngine {
           type: 'garbage_cancelled',
           playerIndex: this.playerIndex,
           frame: this.elapsedFrames,
+          gameKind: 'tetris',
           lines: cancelled,
+          originNormX,
+          originNormY,
+          accentColor,
         });
       }
       if (remainingAttack > 0) {
@@ -625,7 +669,11 @@ export class PlayerEngine {
           type: 'garbage_sent',
           playerIndex: this.playerIndex,
           frame: this.elapsedFrames,
+          gameKind: 'tetris',
           lines: remainingAttack,
+          originNormX,
+          originNormY,
+          accentColor,
         });
       }
 
@@ -642,11 +690,18 @@ export class PlayerEngine {
         };
       } else {
         this.board.clearFullRows();
+        if (this.riseReadyGarbage(events)) {
+          return;
+        }
         this.enterAreOrSpawn(events);
       }
     } else {
-      // Non-clearing lock: reset combo, still show T-Spin 0-line callout if applicable
+      // Non-clearing lock: end of any REN/stored attack streak -> confirm attacks sent to Puyo opponent!
       this.combo = -1;
+      if (this.hasUnconfirmedSentAttacks) {
+        this.attackConfirmThisTick = true;
+        this.hasUnconfirmedSentAttacks = false;
+      }
       if (spin === 'tspin' || spin === 'tspin-mini') {
         this.lastClear = {
           pieceType: piece.type,
@@ -667,36 +722,52 @@ export class PlayerEngine {
         this.lastClearFrame = this.elapsedFrames;
       }
 
-      // Rise ready garbage lines up to cap
-      const segments = this.garbageQueue.popReady(
-        this.ruleConfig.garbageCapPerLock,
-        this.ruleConfig.garbageMessiness,
-        this.garbageRng,
-      );
-      let totalRisen = 0;
-      let overflowed = false;
-      for (const seg of segments) {
-        const ov = this.board.addGarbageLines(seg.lines, seg.holeCol);
-        totalRisen += seg.lines;
-        if (ov) overflowed = true;
-      }
-      if (totalRisen > 0) {
-        this.stats.garbageReceived += totalRisen;
-        events.push({
-          type: 'garbage_received',
-          playerIndex: this.playerIndex,
-          frame: this.elapsedFrames,
-          lines: totalRisen,
-        });
-      }
-      if (overflowed) {
-        this.phase = 'topout';
-        events.push({ type: 'topout', playerIndex: this.playerIndex, frame: this.elapsedFrames });
+      if (this.riseReadyGarbage(events)) {
         return;
       }
 
       this.enterAreOrSpawn(events);
     }
+  }
+
+  /**
+   * Rise any confirmed & ready incoming garbage lines (up to cap).
+   * Returns true if rising garbage caused an overflow Top Out.
+   */
+  private riseReadyGarbage(events: GameEvent[]): boolean {
+    const segments = this.garbageQueue.popReady(
+      this.ruleConfig.garbageCapPerLock,
+      this.ruleConfig.garbageMessiness,
+      this.garbageRng,
+    );
+    let totalRisen = 0;
+    let overflowed = false;
+    for (const seg of segments) {
+      const ov = this.board.addGarbageLines(seg.lines, seg.holeCol);
+      totalRisen += seg.lines;
+      if (ov) overflowed = true;
+    }
+    if (totalRisen > 0) {
+      this.stats.garbageReceived += totalRisen;
+      events.push({
+        type: 'garbage_received',
+        playerIndex: this.playerIndex,
+        frame: this.elapsedFrames,
+        gameKind: 'tetris',
+        lines: totalRisen,
+      });
+    }
+    if (overflowed) {
+      this.phase = 'topout';
+      events.push({
+        type: 'topout',
+        playerIndex: this.playerIndex,
+        frame: this.elapsedFrames,
+        gameKind: 'tetris',
+      });
+      return true;
+    }
+    return false;
   }
 
   private enterAreOrSpawn(events: GameEvent[]): void {

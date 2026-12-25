@@ -1,14 +1,26 @@
 import { FPS } from '../core/constants';
-import type { GameMode, MatchSnapshot } from '../core/matchEngine';
+import type { GameMode, MatchSnapshot, SlotEngine } from '../core/matchEngine';
 import type { PlayerStats } from '../core/types';
+import type { PuyoStats } from '../puyo/types';
+
+export type SlotStatsSummary =
+  | { kind: 'tetris'; stats: PlayerStats }
+  | { kind: 'puyo'; stats: PuyoStats };
+
+export function extractSlotStats(slot: SlotEngine): SlotStatsSummary {
+  if (slot.gameKind === 'puyo') {
+    return { kind: 'puyo', stats: { ...slot.stats } };
+  }
+  return { kind: 'tetris', stats: { ...slot.stats } };
+}
 
 interface ResultOverlayProps {
   mode: GameMode;
   snapshot: MatchSnapshot;
   p1Label: string;
   p2Label: string;
-  p1Stats: PlayerStats;
-  p2Stats: PlayerStats;
+  p1Stats: SlotStatsSummary;
+  p2Stats: SlotStatsSummary;
   cpuLevel: number;
   onAdjustCpuLevel: (nextLevel: number) => void;
   onRematch: () => void;
@@ -17,14 +29,45 @@ interface ResultOverlayProps {
   backLabel?: string;
 }
 
-function calcPps(s: PlayerStats): string {
-  const sec = Math.max(1 / FPS, s.framesPlayed / FPS);
-  return (s.piecesPlaced / sec).toFixed(2);
+function getPps(s: SlotStatsSummary): string {
+  const frames = s.stats.framesPlayed;
+  const sec = Math.max(1 / FPS, frames / FPS);
+  const placed = s.kind === 'puyo' ? s.stats.pairsPlaced : s.stats.piecesPlaced;
+  return (placed / sec).toFixed(2);
 }
 
-function calcApm(s: PlayerStats): string {
-  const sec = Math.max(1 / FPS, s.framesPlayed / FPS);
-  return ((s.attackSent / sec) * 60).toFixed(1);
+function getMainRate(s: SlotStatsSummary): string {
+  const sec = Math.max(1 / FPS, s.stats.framesPlayed / FPS);
+  if (s.kind === 'puyo') {
+    return `${s.stats.maxChain} 連鎖`;
+  }
+  return `${((s.stats.attackSent / sec) * 60).toFixed(1)} APM`;
+}
+
+function getSent(s: SlotStatsSummary): string {
+  return s.kind === 'puyo' ? `${s.stats.nuisanceSent} 個` : `${s.stats.attackSent} 段`;
+}
+
+function getCancelled(s: SlotStatsSummary): string {
+  return s.kind === 'puyo' ? `${s.stats.nuisanceCancelled} 個` : `${s.stats.garbageCancelled} 段`;
+}
+
+function getCleared(s: SlotStatsSummary): string {
+  return s.kind === 'puyo' ? `${s.stats.puyosPopped} ぷよ` : `${s.stats.linesCleared} ライン`;
+}
+
+function getSpecial(s: SlotStatsSummary): string {
+  if (s.kind === 'puyo') {
+    return `計 ${s.stats.totalChains} 連鎖 / ${s.stats.score.toLocaleString()}点`;
+  }
+  return `T-Spin ${s.stats.tSpins} / Tetris ${s.stats.tetrises}`;
+}
+
+function getMaxBonus(s: SlotStatsSummary): string {
+  if (s.kind === 'puyo') {
+    return `全消し ${s.stats.allClears}回`;
+  }
+  return `最大 ${Math.max(0, s.stats.maxCombo)} REN / PC ${s.stats.perfectClears}回`;
 }
 
 export function ResultOverlay({
@@ -56,20 +99,19 @@ export function ResultOverlay({
       : '#fb7185';
 
   const rows: Array<[string, string, string]> = [
-    [calcPps(p1Stats), 'PPS (設置速度)', calcPps(p2Stats)],
-    [calcApm(p1Stats), 'APM (分速火力)', calcApm(p2Stats)],
-    [String(p1Stats.attackSent), '送信お邪魔段数', String(p2Stats.attackSent)],
-    [String(p1Stats.garbageCancelled), '相殺段数', String(p2Stats.garbageCancelled)],
-    [String(p1Stats.linesCleared), '消去ライン数', String(p2Stats.linesCleared)],
-    [String(p1Stats.tSpins), 'T-Spin 回数', String(p2Stats.tSpins)],
-    [String(p1Stats.tetrises), 'Tetris (4ライン)', String(p2Stats.tetrises)],
-    [String(Math.max(0, p1Stats.maxCombo)), '最大 REN', String(Math.max(0, p2Stats.maxCombo))],
-    [String(p1Stats.perfectClears), 'Perfect Clear', String(p2Stats.perfectClears)],
+    [p1Stats.kind === 'puyo' ? 'ぷよぷよ' : 'テトリス', 'ルール', p2Stats.kind === 'puyo' ? 'ぷよぷよ' : 'テトリス'],
+    [getPps(p1Stats), 'PPS (操作速度)', getPps(p2Stats)],
+    [getMainRate(p1Stats), '火力 / 最大連鎖', getMainRate(p2Stats)],
+    [getSent(p1Stats), '送信お邪魔', getSent(p2Stats)],
+    [getCancelled(p1Stats), '相殺量', getCancelled(p2Stats)],
+    [getCleared(p1Stats), '消去数', getCleared(p2Stats)],
+    [getSpecial(p1Stats), '技 / スコア', getSpecial(p2Stats)],
+    [getMaxBonus(p1Stats), 'REN / 全消し', getMaxBonus(p2Stats)],
   ];
 
   return (
     <div className="overlay-backdrop">
-      <div className="modal-card" style={{ maxWidth: 560 }}>
+      <div className="modal-card" style={{ maxWidth: 600 }}>
         <div className="result-banner">
           <div className="result-headline" style={{ color: headlineColor }}>
             {headline}
@@ -127,6 +169,7 @@ export function ResultOverlay({
               </div>
             </div>
           )}
+
           {mode === 'online' && onlineStatusText && (
             <div
               style={{
@@ -149,7 +192,11 @@ export function ResultOverlay({
           <button className="btn-secondary" onClick={onBackToTitle}>
             {backLabel ?? 'タイトルへ戻る'}
           </button>
-          <button className="btn-primary" style={{ padding: '10px 26px', fontSize: 15 }} onClick={onRematch}>
+          <button
+            className="btn-primary"
+            style={{ padding: '10px 26px', fontSize: 15 }}
+            onClick={onRematch}
+          >
             {mode === 'online' ? 'もう一戦' : 'もう一戦 (R)'}
           </button>
         </div>
